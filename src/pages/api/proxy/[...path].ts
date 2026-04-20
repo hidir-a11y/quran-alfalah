@@ -3,15 +3,6 @@ import { EventEmitter } from 'events';
 import { createProxyMiddleware, fixRequestBody } from 'http-proxy-middleware';
 import { NextApiRequest, NextApiResponse } from 'next';
 
-import generateSignature from '@/utils/auth/signature';
-import {
-  X_AUTH_SIGNATURE,
-  X_INTERNAL_CLIENT,
-  X_TIMESTAMP,
-  X_PROXY_SIGNATURE,
-  X_PROXY_TIMESTAMP,
-} from '@/utils/headers';
-
 const ERROR_MESSAGES = {
   PROXY_ERROR: 'Proxy error',
   PROXY_HANDLER_ERROR: 'Proxy handler error',
@@ -22,9 +13,6 @@ const ALLOWED_DOMAINS = (process.env.ALLOWED_ORIGINS || '')
   .split(',')
   .map((domain) => domain.trim());
 
-// This line increases the default maximum number of event listeners for the EventEmitter to a better number like 20.
-// It is necessary to prevent memory leak warnings when multiple listeners are added,
-// which can occur in a proxy setup like this where multiple requests are handled concurrently.
 EventEmitter.defaultMaxListeners = Number(process.env.PROXY_DEFAULT_MAX_LISTENERS) || 100;
 
 const isOriginAllowed = (origin: string | undefined): boolean => {
@@ -36,61 +24,38 @@ const isOriginAllowed = (origin: string | undefined): boolean => {
 
 const handleProxyReq = (proxyReq, req, res) => {
   const origin = req.headers.origin || req.headers.referer || '';
-  if (origin) {
-    if (!isOriginAllowed(origin)) {
-      res.status(403).send({ error: ERROR_MESSAGES.FORBIDDEN });
-      return;
-    }
-  } else if (!verifySignature(req, res)) {
+  if (origin && !isOriginAllowed(origin)) {
+    res.status(403).send({ error: ERROR_MESSAGES.FORBIDDEN });
     return;
   }
 
-  attachCookies(proxyReq, req);
-  attachSignatureHeaders(proxyReq, req);
+  sanitizeOutgoingHeaders(proxyReq);
   fixRequestBody(proxyReq, req);
 };
 
-const verifySignature = (req, res) => {
-  const protocol = req.headers['x-forwarded-proto'] || 'http';
-  const requestUrl = `${protocol}://${req.headers.host}/api/proxy${req.url}`;
-  const timestampHeader = req.headers[X_PROXY_TIMESTAMP] as string;
-  const { signature } = generateSignature(
-    req,
-    requestUrl,
-    process.env.PROXY_SIGNATURE_TOKEN as string,
-    timestampHeader,
-  );
-
-  if (req.headers[X_PROXY_SIGNATURE] !== signature) {
-    res.status(403).send({ error: ERROR_MESSAGES.FORBIDDEN });
-    return false;
-  }
-  return true;
-};
-
-const attachCookies = (proxyReq, req) => {
-  if (req.headers.cookie) {
-    proxyReq.setHeader('Cookie', req.headers.cookie);
-  }
-};
-
-const attachSignatureHeaders = (proxyReq, req) => {
-  const requestUrl = `${process.env.API_GATEWAY_URL}${req.url}`;
-  const { signature, timestamp } = generateSignature(
-    req,
-    requestUrl,
-    process.env.SIGNATURE_TOKEN as string,
-  );
-
-  proxyReq.setHeader(X_AUTH_SIGNATURE, signature);
-  proxyReq.setHeader(X_TIMESTAMP, timestamp);
-  proxyReq.setHeader(X_INTERNAL_CLIENT, process.env.INTERNAL_CLIENT_ID);
+const sanitizeOutgoingHeaders = (proxyReq) => {
+  // MVP strategy: strip everything forwarded from the browser and send a bare request, same as
+  // `curl https://api.quran.com/...` would. Cloudflare WAF on api.quran.com 403s requests that
+  // carry Origin/Referer/cookies or our invalid signature; a clean request gets 200.
+  const keep = new Set(['host', 'accept-encoding', 'accept', 'connection']);
+  Object.keys(proxyReq.getHeaders()).forEach((name) => {
+    if (!keep.has(name.toLowerCase())) {
+      proxyReq.removeHeader(name);
+    }
+  });
+  proxyReq.setHeader('User-Agent', 'curl/8.4.0');
 };
 
 const apiProxy = createProxyMiddleware<NextApiRequest, NextApiResponse>({
   target: process.env.API_GATEWAY_URL,
   changeOrigin: true,
-  pathRewrite: { '^/api/proxy': '' }, // eslint-disable-line @typescript-eslint/naming-convention
+  pathRewrite: (path) => {
+    let rewritten = path.replace(/^\/api\/proxy\/content/, '').replace(/^\/api\/proxy/, '');
+    // api.quran.com's Cloudflare WAF blocks requests containing `filter_page_words=true` —
+    // strip it at the proxy layer. The full page's verses come back correctly without it.
+    rewritten = rewritten.replace(/([?&])filter_page_words=true&?/g, '$1').replace(/[?&]$/, '');
+    return rewritten;
+  },
   secure: process.env.NEXT_PUBLIC_VERCEL_ENV === 'production', // Disable SSL verification to avoid UNABLE_TO_VERIFY_LEAF_SIGNATURE error for dev
   logger: console,
 

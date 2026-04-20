@@ -8,10 +8,8 @@ import MobileStickyItemsBar from './MobileStickyItemsBar';
 import styles from './Navbar.module.scss';
 import NavbarBody from './NavbarBody';
 import NavigationDrawer from './NavigationDrawer/NavigationDrawer';
-import SearchDrawer from './SearchDrawer/SearchDrawer';
 import SettingsDrawer from './SettingsDrawer/SettingsDrawer';
 
-import { useOnboarding } from '@/components/Onboarding/OnboardingProvider';
 import useDebounceNavbarVisibility from '@/hooks/useDebounceNavbarVisibility';
 import { selectIsBannerVisible } from '@/redux/slices/banner';
 import {
@@ -22,14 +20,12 @@ import {
 } from '@/redux/slices/navbar';
 
 const Navbar = () => {
-  const { isActive } = useOnboarding();
   const { isVisible: isNavbarVisible } = useSelector(selectNavbar, shallowEqual);
   const isBannerVisible = useSelector(selectIsBannerVisible);
   const isNavigationDrawerOpen = useSelector(selectIsNavigationDrawerOpen);
   const isSettingsDrawerOpen = useSelector(selectIsSettingsDrawerOpen);
   const isLanguageDrawerOpen = useSelector(selectIsLanguageDrawerOpen);
-  // Use the shared hook to debounce navbar visibility changes
-  const showNavbar = useDebounceNavbarVisibility(isNavbarVisible, isActive);
+  const showNavbar = useDebounceNavbarVisibility(isNavbarVisible, false);
 
   return (
     <>
@@ -45,8 +41,6 @@ const Navbar = () => {
       >
         <NavbarBody isBannerVisible={isBannerVisible} />
       </nav>
-      {/* Drawers rendered outside nav to avoid transform containment issues */}
-      <SearchDrawer />
       <SettingsDrawer />
       <NavigationDrawer />
       <LanguageDrawer />
